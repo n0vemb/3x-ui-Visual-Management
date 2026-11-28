@@ -176,7 +176,15 @@ function buildLinkLocal(ib, client) {
     return `ss://${userinfo2}@${ib.svAddress}:${ib.port}#${encodeURIComponent(client.email)}`;
   }
   if (proto === 'trojan') {
-    if (sec === 'tls' && stream.tlsSettings) q.set('sni', stream.tlsSettings.serverName || '');
+    if (sec === 'tls' && stream.tlsSettings) { q.set('security', 'tls'); q.set('sni', stream.tlsSettings.serverName || ''); }
+    else if (sec === 'reality' && stream.realitySettings) {
+      const r = stream.realitySettings;
+      q.set('security', 'reality');
+      q.set('sni', (r.serverNames && r.serverNames[0]) || '');
+      q.set('pbk', (r.settings && r.settings.publicKey) || r.publicKey || '');
+      q.set('sid', (r.shortIds && r.shortIds[0]) || '');
+      q.set('spx', (r.settings && r.settings.spiderX) || r.spiderX || '/');
+    }
     q.set('fp', 'chrome'); q.set('type', net);
     return `trojan://${encodeURIComponent(id)}@${ib.svAddress}:${ib.port}?${q}#${encodeURIComponent(client.email)}`;
   }
@@ -536,4 +544,4 @@ function initScheduler(triggerRun) {
   }, 10000);
 }
 
-module.exports = { init, setStateGetter, binStatus, downloadBin, runBatch, stopJob, jobSnapshot, history, loadSettings, saveSettings, effectiveTarget, buildQueue, initScheduler, linkToOutbound, socksConnect, BIN_PATH };
+module.exports = { init, setStateGetter, binStatus, downloadBin, runBatch, stopJob, jobSnapshot, history, loadSettings, saveSettings, effectiveTarget, buildQueue, initScheduler, linkToOutbound, socksConnect, BIN_PATH, buildLinkLocal };
