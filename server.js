@@ -136,6 +136,18 @@ async function callPanel(sv, apiPath, { method = 'GET', body = null, contentType
 
 /* ==================== 数据归一化 ==================== */
 
+// v3.1.x 面板部分接口把 settings/streamSettings/sniffing 返回为对象（而非 JSON 字符串），
+// 读写两侧都必须做双形态兼容，否则 JSON.parse(对象) 会抛 "[object Object]" is not valid JSON
+function asObj(x, dflt = {}) {
+  if (x == null || x === '') return dflt;
+  if (typeof x === 'string') { try { return JSON.parse(x); } catch (e) { return dflt; } }
+  return x;
+}
+function asStr(x, dflt = '{}') {
+  if (x == null || x === '') return dflt;
+  return typeof x === 'string' ? x : JSON.stringify(x);
+}
+
 function normInbound(ib) {
   // 原始 settings / streamSettings 解析后透传：新建客户端、复制分享链接都需要
   let settings = null, stream = null, sniffing = null;
@@ -661,20 +673,23 @@ http.createServer(async (req2, res) => {
         if (!body.inboundId || !body.client) throw new Error('参数不完整');
         const settingsArr = JSON.stringify([body.client]);
         let r = null, via = 'clients/add(3.x)';
+        const failNotes = [];   // 记录前几步的拒绝原因，兜底也失败时一并暴露，便于定位
         try {
           r = await callPanel(sv, '/panel/api/clients/add', { method: 'POST', body: { client: body.client, inboundIds: [body.inboundId] } });
           if (!r || r.success === false) throw new Error((r && r.msg) || 'clients/add 不可用');
         } catch (e1) {
+          failNotes.push('clients/add: ' + e1.message);
           via = 'addClient(2.x)';
           try {
             r = await callPanel(sv, '/panel/api/inbounds/addClient', { method: 'POST', contentType: 'application/x-www-form-urlencoded', body: 'id=' + encodeURIComponent(body.inboundId) + '&settings=' + encodeURIComponent(settingsArr) });
             if (!r || r.success === false) throw new Error((r && r.msg) || 'addClient 不可用');
           } catch (e2) {
+            failNotes.push('addClient: ' + e2.message);
             via = 'update(兜底)';
             const j = await callPanel(sv, `/panel/api/inbounds/get/${body.inboundId}`);
             const ib = j && j.obj;
             if (!ib) throw new Error('获取入站失败：' + ((j && j.msg) || e2.message));
-            const st = JSON.parse(ib.settings || '{}');
+            const st = asObj(ib.settings);
             st.clients = st.clients || [];
             st.clients.push(body.client);
             const payload = {
@@ -682,10 +697,12 @@ http.createServer(async (req2, res) => {
               enable: ib.enable, expiryTime: ib.expiryTime || 0, listen: ib.listen || '',
               port: ib.port, protocol: ib.protocol,
               trafficReset: ib.trafficReset || 'never', subSortIndex: ib.subSortIndex || 0, tag: ib.tag || '',
-              settings: JSON.stringify(st),
-              streamSettings: ib.streamSettings || '', sniffing: ib.sniffing || ''
+              settings: asStr(st),
+              streamSettings: asStr(ib.streamSettings), sniffing: asStr(ib.sniffing)
             };
-            r = await callPanel(sv, `/panel/api/inbounds/update/${body.inboundId}`, { method: 'POST', body: payload });
+            r = await callPanel(sv, `/panel/api/inbounds/update/${body.inboundId}`, { method: 'POST', body: payload })
+              .catch(e3 => { throw new Error('update 写回失败: ' + e3.message + '（此前尝试 → ' + failNotes.join(' | ') + '）'); });
+            if (!r || r.success === false) throw new Error('update 被面板拒绝: ' + ((r && r.msg) || '') + '（此前尝试 → ' + failNotes.join(' | ') + '）');
           }
         }
         console.log('[act]', sv.id, '新建客户端', body.client.email, '@入站', body.inboundId, `(${via})`);
@@ -698,7 +715,7 @@ http.createServer(async (req2, res) => {
         const j = await callPanel(sv, `/panel/api/inbounds/get/${body.inboundId}`);
         const ib = j && j.obj;
         if (!ib) throw new Error('获取入站失败：' + ((j && j.msg) || ''));
-        const st = JSON.parse(ib.settings || '{}');
+        const st = asObj(ib.settings);
         const c = (st.clients || []).find(x => x.email === body.email);
         if (!c) throw new Error('面板上找不到客户端 ' + body.email);
         c.enable = !!body.enable;
@@ -707,8 +724,8 @@ http.createServer(async (req2, res) => {
           enable: ib.enable, expiryTime: ib.expiryTime || 0, listen: ib.listen || '',
           port: ib.port, protocol: ib.protocol,
           trafficReset: ib.trafficReset || 'never', subSortIndex: ib.subSortIndex || 0, tag: ib.tag || '',
-          settings: JSON.stringify(st),
-          streamSettings: ib.streamSettings || '', sniffing: ib.sniffing || ''
+          settings: asStr(st),
+          streamSettings: asStr(ib.streamSettings), sniffing: asStr(ib.sniffing)
         };
         const r = await callPanel(sv, `/panel/api/inbounds/update/${body.inboundId}`, { method: 'POST', body: payload });
         console.log('[act]', sv.id, '客户端', body.email, body.enable ? '启用' : '停用');
